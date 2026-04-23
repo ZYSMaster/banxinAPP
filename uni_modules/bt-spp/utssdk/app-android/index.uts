@@ -1,0 +1,193 @@
+import BluetoothAdapter from 'android.bluetooth.BluetoothAdapter'
+import BluetoothDevice from 'android.bluetooth.BluetoothDevice'
+import BluetoothSocket from 'android.bluetooth.BluetoothSocket'
+import UUID from 'java.util.UUID'
+import InputStream from 'java.io.InputStream'
+import OutputStream from 'java.io.OutputStream'
+import Thread from 'java.lang.Thread'
+import Runnable from 'java.lang.Runnable'
+import Charset from 'java.nio.charset.Charset'
+import { BtBondedDevice, BtStateChange, ConnectOptions, ListBondedDevices, Connect, Disconnect, SendCommand, OnStateChange, OnData } from '../interface.uts'
+
+const DEFAULT_SPP_UUID = "00001101-0000-1000-8000-00805F9B34FB"
+
+let socket: BluetoothSocket | null = null
+let outStream: OutputStream | null = null
+let inStream: InputStream | null = null
+let readThread: Thread | null = null
+
+let stateCb: ((evt: BtStateChange) => void) | null = null
+let dataCb: ((data: string) => void) | null = null
+
+function emitState(state: BtStateChange): void {
+  try {
+    stateCb?.(state)
+  } catch (e: any) {
+    console.error('[bt-spp] state callback error', e)
+  }
+}
+
+function emitData(data: string): void {
+  try {
+    dataCb?.(data)
+  } catch (e: any) {
+    console.error('[bt-spp] data callback error', e)
+  }
+}
+
+function getAdapterOrThrow(): BluetoothAdapter {
+  const adapter = BluetoothAdapter.getDefaultAdapter()
+  if (adapter == null) {
+    throw new Error('Bluetooth not supported')
+  }
+  return adapter
+}
+
+export const onStateChange: OnStateChange = function (cb): void {
+  stateCb = cb
+}
+
+export const onData: OnData = function (cb): void {
+  dataCb = cb
+}
+
+export const listBondedDevices: ListBondedDevices = function (): BtBondedDevice[] {
+  const adapter = getAdapterOrThrow()
+  const devices = adapter.getBondedDevices()
+  const arr: BtBondedDevice[] = []
+  if (devices == null) return arr
+  const it = devices.iterator()
+  while (it.hasNext()) {
+    const d = it.next() as BluetoothDevice
+    arr.push({
+      name: d.getName(),
+      address: d.getAddress(),
+    } as BtBondedDevice)
+  }
+  return arr
+}
+
+function closeQuietly(): void {
+  try { inStream?.close() } catch (e: any) { }
+  try { outStream?.close() } catch (e: any) { }
+  try { socket?.close() } catch (e: any) { }
+  inStream = null
+  outStream = null
+  socket = null
+}
+
+export const disconnect: Disconnect = function (): void {
+  if (readThread != null) {
+    try { readThread!.interrupt() } catch (e: any) { }
+    readThread = null
+  }
+  closeQuietly()
+  emitState({ state: 'disconnected', message: null } as BtStateChange)
+}
+
+function startReadLoop(stream: InputStream): void {
+  if (readThread != null) {
+    try { readThread!.interrupt() } catch (e: any) { }
+    readThread = null
+  }
+  readThread = new Thread(new Runnable({
+    run(): void {
+      const buf = new Int8Array(1024)
+      while (true) {
+        try {
+          if (Thread.currentThread().isInterrupted()) break
+          const n = stream.read(buf as any)
+          if (n <= 0) break
+          // decode as UTF-8 string
+          const u8 = buf.slice(0, n)
+          const text = String.fromCharCode(...(u8 as any))
+          emitData(text)
+        } catch (e: any) {
+          break
+        }
+      }
+      // remote closed
+      disconnect()
+    }
+  }))
+  readThread!.start()
+}
+
+export const connect: Connect = function (options: ConnectOptions): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    try {
+      emitState({ state: 'connecting', message: null } as BtStateChange)
+
+      const adapter = getAdapterOrThrow()
+      if (!adapter.isEnabled()) {
+        emitState({ state: 'error', message: 'Bluetooth disabled' } as BtStateChange)
+        reject(new Error('Bluetooth disabled'))
+        return
+      }
+
+      // close old connection
+      disconnect()
+
+      const uuidStr = (options.uuid ?? DEFAULT_SPP_UUID) as string
+      const uuid = UUID.fromString(uuidStr)
+      const device = adapter.getRemoteDevice(options.address)
+      if (device == null) {
+        emitState({ state: 'error', message: 'Device not found' } as BtStateChange)
+        reject(new Error('Device not found'))
+        return
+      }
+
+      const insecure = (options.insecure ?? true) as boolean
+
+      const t = new Thread(new Runnable({
+        run(): void {
+          try {
+            // cancel discovery to speed up connect
+            try { adapter.cancelDiscovery() } catch (e: any) { }
+
+            const s = insecure
+              ? device.createInsecureRfcommSocketToServiceRecord(uuid)
+              : device.createRfcommSocketToServiceRecord(uuid)
+
+            s.connect()
+            socket = s
+            outStream = s.getOutputStream()
+            inStream = s.getInputStream()
+
+            emitState({ state: 'connected', message: null } as BtStateChange)
+            if (inStream != null) startReadLoop(inStream!)
+            resolve()
+          } catch (e: any) {
+            closeQuietly()
+            emitState({ state: 'error', message: e?.toString?.() ?? 'connect failed' } as BtStateChange)
+            reject(e)
+          }
+        }
+      }))
+      t.start()
+    } catch (e: any) {
+      closeQuietly()
+      emitState({ state: 'error', message: e?.toString?.() ?? 'connect failed' } as BtStateChange)
+      reject(e)
+    }
+  })
+}
+
+export const sendCommand: SendCommand = function (cmd: string): void {
+  if (outStream == null) {
+    console.warn('[bt-spp] not connected')
+    return
+  }
+  try {
+    // default: send UTF-8 bytes; append newline if user configured
+    const cs = Charset.forName("UTF-8")
+    const bytes = (cmd as any).getBytes(cs)
+    outStream!.write(bytes as any)
+    outStream!.flush()
+  } catch (e: any) {
+    console.error('[bt-spp] send failed', e)
+    emitState({ state: 'error', message: e?.toString?.() ?? 'send failed' } as BtStateChange)
+    disconnect()
+  }
+}
+

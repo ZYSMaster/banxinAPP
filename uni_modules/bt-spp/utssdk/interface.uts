@@ -1,0 +1,33 @@
+export type BtBondedDevice = {
+  name: string | null
+  address: string
+}
+
+export type BtState = 'disconnected' | 'connecting' | 'connected' | 'error'
+
+export type BtStateChange = {
+  state: BtState
+  message?: string | null
+}
+
+export type ConnectOptions = {
+  address: string
+  /**
+   * SPP UUID.
+   * @defaultValue "00001101-0000-1000-8000-00805F9B34FB"
+   */
+  uuid?: string | null
+  /**
+   * Use insecure RFCOMM socket.
+   * @defaultValue true
+   */
+  insecure?: boolean | null
+}
+
+export type ListBondedDevices = () => BtBondedDevice[]
+export type Connect = (options: ConnectOptions) => Promise<void>
+export type Disconnect = () => void
+export type SendCommand = (cmd: string) => void
+export type OnStateChange = (cb: (evt: BtStateChange) => void) => void
+export type OnData = (cb: (data: string) => void) => void
+

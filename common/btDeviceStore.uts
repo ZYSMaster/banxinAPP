@@ -1,0 +1,16 @@
+const LAST_DEVICE_KEY = 'BT_LAST_DEVICE_V1'
+
+export function loadLastDeviceAddress(): string | null {
+  const v = uni.getStorageSync(LAST_DEVICE_KEY)
+  if (typeof v === 'string' && v.length > 0) return v
+  return null
+}
+
+export function saveLastDeviceAddress(address: string): void {
+  uni.setStorageSync(LAST_DEVICE_KEY, address)
+}
+
+export function clearLastDeviceAddress(): void {
+  uni.removeStorageSync(LAST_DEVICE_KEY)
+}
+

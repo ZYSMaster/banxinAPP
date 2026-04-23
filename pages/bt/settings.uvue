@@ -1,0 +1,115 @@
+<template>
+  <scroll-view class="page" scroll-y="true">
+    <view class="header">
+      <text class="title">指令设置</text>
+      <button type="primary" size="mini" @click="save">保存</button>
+    </view>
+
+    <view class="card" v-for="i in items" :key="i.key">
+      <text class="label">{{ i.label }}</text>
+      <view class="row">
+        <view class="col">
+          <text class="hint">按下</text>
+          <input class="inp" type="text" v-model="config[i.pressKey]" placeholder="press cmd" />
+        </view>
+        <view class="col">
+          <text class="hint">松开</text>
+          <input class="inp" type="text" v-model="config[i.releaseKey]" placeholder="release cmd" />
+        </view>
+      </view>
+    </view>
+
+    <view class="card">
+      <text class="label">刹车指令（单指令）</text>
+      <view class="row">
+        <view class="col">
+          <text class="hint">刹车内容（立即发送）</text>
+          <input class="inp" type="text" v-model="config.brakePress" placeholder="例如: S" />
+        </view>
+      </view>
+    </view>
+
+    <view class="card">
+      <text class="label">全局帧设置（所有按键）</text>
+      <view class="row">
+        <view class="col">
+          <text class="hint">帧头</text>
+          <input class="inp" type="text" v-model="config.frameHeader" placeholder="例如: <" />
+        </view>
+        <view class="col">
+          <text class="hint">帧尾</text>
+          <input class="inp" type="text" v-model="config.frameTail" placeholder="例如: >" />
+        </view>
+      </view>
+    </view>
+
+    <view class="card">
+      <text class="label">油门速度帧（独立）</text>
+      <view class="row">
+        <view class="col">
+          <text class="hint">油门帧头</text>
+          <input class="inp" type="text" v-model="config.throttleFrameHeader" placeholder="例如: <T>" />
+        </view>
+        <view class="col">
+          <text class="hint">油门帧尾</text>
+          <input class="inp" type="text" v-model="config.throttleFrameTail" placeholder="例如: </T>" />
+        </view>
+      </view>
+      <view class="row" style="margin-top:10px;">
+        <view class="col">
+          <text class="hint">最大速度（数值）</text>
+          <input class="inp" type="number" v-model="maxSpeedInput" placeholder="例如: 255" />
+        </view>
+      </view>
+      <text class="hint">实际速度 = 最大速度 * 油门百分比</text>
+      <text class="version">版本说明：支持方向控制、半圆油门、蓝牙设备扫描与可配置帧协议发送。</text>
+      <text class="copyright">发布者：张杨森。禁止侵权，违者必究。</text>
+    </view>
+
+    <view style="height:24px"></view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+  import { ControlConfig, loadControlConfig, saveControlConfig } from '@/common/btControlConfig.uts'
+
+  type Item = {
+    key: string
+    label: string
+    pressKey: keyof ControlConfig
+    releaseKey: keyof ControlConfig
+  }
+
+  const config = reactive(loadControlConfig() as ControlConfig)
+  const maxSpeedInput = ref((config.maxSpeed ?? 255).toString())
+
+  const items = [
+    { key: 'forward', label: '前进', pressKey: 'forwardPress', releaseKey: 'forwardRelease' },
+    { key: 'back', label: '后退', pressKey: 'backPress', releaseKey: 'backRelease' },
+    { key: 'left', label: '左转', pressKey: 'leftPress', releaseKey: 'leftRelease' },
+    { key: 'right', label: '右转', pressKey: 'rightPress', releaseKey: 'rightRelease' },
+  ] as Item[]
+
+  const save = () => {
+    const n = Number(maxSpeedInput.value)
+    config.maxSpeed = (isNaN(n) || n < 0) ? 0 : Math.floor(n)
+    config.brakeRelease = config.brakePress
+    saveControlConfig(config as ControlConfig)
+    uni.showToast({ title: '已保存', position: 'bottom' })
+  }
+</script>
+
+<style>
+  .page{flex:1;background-color:#0b1020;padding:16px;}
+  .header{display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-bottom:14px;}
+  .title{color:#e9f0ff;font-size:20px;font-weight:700;}
+  .card{padding:14px;border-radius:14px;background-color:rgba(255,255,255,0.08);margin-bottom:12px;}
+  .label{color:#e9f0ff;font-size:14px;font-weight:700;margin-bottom:10px;}
+  .row{display:flex;flex-direction:row;gap:12px;}
+  .col{flex:1;}
+  .hint{color:rgba(233,240,255,0.65);font-size:12px;margin-bottom:6px;}
+  .inp{height:38px;padding:0 10px;border-radius:10px;background-color:rgba(255,255,255,0.10);color:#e9f0ff;}
+  .version{margin-top:10px;color:rgba(233,240,255,0.85);font-size:13px;line-height:20px;}
+  .copyright{margin-top:8px;color:#ffd9a8;font-size:14px;line-height:22px;font-weight:700;}
+</style>
+

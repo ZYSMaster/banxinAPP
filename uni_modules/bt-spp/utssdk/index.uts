@@ -1,0 +1,42 @@
+import { BtBondedDevice, BtStateChange, ConnectOptions } from './interface.uts'
+
+export * from './interface.uts'
+
+// #ifdef APP-ANDROID
+export { listBondedDevices, connect, disconnect, sendCommand, onStateChange, onData } from './app-android/index.uts'
+// #endif
+
+// #ifndef APP-ANDROID
+let stateCb: ((evt: BtStateChange) => void) | null = null
+let dataCb: ((data: string) => void) | null = null
+
+export const onStateChange = (cb: (evt: BtStateChange) => void): void => {
+  stateCb = cb
+  stateCb?.({ state: 'disconnected', message: 'non-android runtime' } as BtStateChange)
+}
+
+export const onData = (cb: (data: string) => void): void => {
+  dataCb = cb
+}
+
+export const listBondedDevices = (): BtBondedDevice[] => {
+  console.warn('[bt-spp] listBondedDevices only supported on APP-ANDROID')
+  return [] as BtBondedDevice[]
+}
+
+export const connect = (_options: ConnectOptions): Promise<void> => {
+  console.warn('[bt-spp] connect only supported on APP-ANDROID')
+  return Promise.reject(new Error('bt-spp: only supported on APP-ANDROID'))
+}
+
+export const disconnect = (): void => {
+  console.warn('[bt-spp] disconnect only supported on APP-ANDROID')
+}
+
+export const sendCommand = (cmd: string): void => {
+  console.warn('[bt-spp] sendCommand ignored on non-Android:', cmd)
+  // keep logs usable in web debug
+  dataCb?.(cmd)
+}
+// #endif
+

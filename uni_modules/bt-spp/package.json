@@ -1,0 +1,18 @@
+{
+  "id": "bt-spp",
+  "displayName": "bt-spp",
+  "version": "1.0.0",
+  "description": "Android Bluetooth Classic SPP (UTS) for uni-app x",
+  "keywords": [
+    "bluetooth",
+    "spp",
+    "classic",
+    "uni-app-x",
+    "uts"
+  ],
+  "repository": "",
+  "engines": {
+    "HBuilderX": "^3.99"
+  }
+}
+

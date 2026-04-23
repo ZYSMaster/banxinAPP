@@ -1,0 +1,381 @@
+<template>
+  <view class="page">
+    <view class="topbar">
+      <view class="left">
+        <text class="app">陪心控制</text>
+      </view>
+      <view class="right">
+        <text class="stateTag">{{ stateText }}</text>
+        <button type="default" size="mini" @click="goDevices">设备</button>
+        <button type="primary" size="mini" @click="goSettings">设置</button>
+      </view>
+    </view>
+
+    <view class="controlRow">
+      <view class="panel dirPanel">
+        <text class="panelTitle">方向控制</text>
+        <view class="joystick"
+          @touchstart="onJoyStart"
+          @touchmove="onJoyMove"
+          @touchend="onJoyEnd"
+          @touchcancel="onJoyEnd">
+          <view class="joyBase"></view>
+          <view class="joyKnob" :style="{ transform: `translate(${knobX}px, ${knobY}px)` }"></view>
+        </view>
+        <text class="panelHint">摇杆回中默认刹车，支持前后左右组合</text>
+      </view>
+
+      <view class="logPanel">
+        <text class="logTitle">发送日志</text>
+        <text class="logLine" v-for="(l, idx) in lastLogs" :key="idx">{{ l }}</text>
+      </view>
+
+      <view class="panel throttlePanel">
+        <text class="panelTitle">油门控制</text>
+        <view class="throttleRow">
+          <view class="throttleRing"
+            @touchstart="onThrottleStart"
+            @touchmove="onThrottleMove"
+            @touchend="onThrottleEnd"
+            @touchcancel="onThrottleEnd">
+            <view class="ringTrack"></view>
+            <view class="semiMask"></view>
+            <view class="ringCenter">
+              <text class="throttleTitle">油门</text>
+              <text class="throttleValue">{{ Math.round(throttlePercent * 100) }}%</text>
+              <text class="throttleSpeed">速度 {{ currentSpeed }}</text>
+            </view>
+            <view class="ringKnob" :style="{ transform: `translate(${ringKnobX}px, ${ringKnobY}px)` }"></view>
+          </view>
+        </view>
+        <text class="panelHint">松开圆环后发送：帧头 + 实际速度 + 帧尾</text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+  import { sendCommand, onStateChange } from '@/uni_modules/bt-spp/utssdk/index.uts'
+  import { ControlConfig, loadControlConfig } from '@/common/btControlConfig.uts'
+
+  type Dir = 'forward' | 'back' | 'left' | 'right'
+
+  const config = ref(loadControlConfig() as ControlConfig)
+  const stateText = ref('未连接')
+
+  const knobX = ref(0)
+  const knobY = ref(0)
+  const lastLogs = ref([] as string[])
+  const throttlePercent = ref(0.0)
+  const ringKnobX = ref(0)
+  const ringKnobY = ref(0)
+  const currentSpeed = ref(0)
+
+  let joyActive = false
+  let activeDirs = new Set<Dir>()
+  let centerBrakeActive = false
+  let lastThrottleCmd = ''
+
+  function formatTime(d: Date): string {
+    const h = d.getHours().toString().padStart(2, '0')
+    const m = d.getMinutes().toString().padStart(2, '0')
+    const s = d.getSeconds().toString().padStart(2, '0')
+    return `${h}:${m}:${s}`
+  }
+
+  function logCmd(cmd: string): void {
+    const arr = lastLogs.value.slice(0)
+    arr.unshift(`[${formatTime(new Date())}] ${cmd}`)
+    lastLogs.value = arr.slice(0, 6)
+  }
+
+  function fire(cmd: string): void {
+    if (!cmd) return
+    sendCommand(cmd)
+    logCmd(cmd)
+    try { uni.vibrateShort() } catch (e: any) {}
+  }
+
+  function frameWrap(payload: string): string {
+    const h = config.value.frameHeader ?? ''
+    const t = config.value.frameTail ?? ''
+    return `${h}${payload}${t}`
+  }
+
+  function pressDir(d: Dir): void {
+    if (activeDirs.has(d)) return
+    activeDirs.add(d)
+    const c = config.value
+    if (d === 'forward') fire(frameWrap(c.forwardPress))
+    else if (d === 'back') fire(frameWrap(c.backPress))
+    else if (d === 'left') fire(frameWrap(c.leftPress))
+    else fire(frameWrap(c.rightPress))
+  }
+
+  function releaseDir(d: Dir): void {
+    if (!activeDirs.has(d)) return
+    activeDirs.delete(d)
+    const c = config.value
+    if (d === 'forward') fire(frameWrap(c.forwardRelease))
+    else if (d === 'back') fire(frameWrap(c.backRelease))
+    else if (d === 'left') fire(frameWrap(c.leftRelease))
+    else fire(frameWrap(c.rightRelease))
+  }
+
+  function releaseAllDirs(): void {
+    const cur = Array.from(activeDirs)
+    cur.forEach((d) => releaseDir(d))
+    activeDirs = new Set<Dir>()
+  }
+
+  function updateDirs(dx: number, dy: number): void {
+    const threshold = 18
+    const wantForward = dy < -threshold
+    const wantBack = dy > threshold
+    const wantLeft = dx < -threshold
+    const wantRight = dx > threshold
+
+    const want = new Set<Dir>()
+    if (wantForward) want.add('forward')
+    if (wantBack) want.add('back')
+    if (wantLeft) want.add('left')
+    if (wantRight) want.add('right')
+    setCenterBrake(want.size == 0 && throttlePercent.value == 0)
+
+    // release removed
+    Array.from(activeDirs).forEach((d) => {
+      if (!want.has(d)) releaseDir(d)
+    })
+    // press new
+    Array.from(want).forEach((d) => {
+      if (!activeDirs.has(d)) pressDir(d)
+    })
+  }
+
+  function setCenterBrake(active: boolean): void {
+    if (centerBrakeActive == active) return
+    centerBrakeActive = active
+    // Center brake uses single stop command "S"
+    if (active) fire(frameWrap(config.value.brakePress))
+  }
+
+  function sendThrottleNow(): void {
+    const cmd = buildThrottleCommand()
+    if (cmd == lastThrottleCmd) return
+    lastThrottleCmd = cmd
+    fire(cmd)
+  }
+
+  function clamp(v: number, min: number, max: number): number {
+    if (v < min) return min
+    if (v > max) return max
+    return v
+  }
+
+  let lastTouchX = 0
+  let lastTouchY = 0
+  let throttleCenterX = 0
+  let throttleCenterY = 0
+  const ringRadius = 62
+
+  const onJoyStart = (e: TouchEvent) => {
+    joyActive = true
+    const t = e.touches[0]
+    if (!t) return
+    lastTouchX = t.clientX
+    lastTouchY = t.clientY
+    knobX.value = 0
+    knobY.value = 0
+    updateDirs(0, 0)
+  }
+
+  const onJoyMove = (e: TouchEvent) => {
+    if (!joyActive) return
+    const t = e.touches[0]
+    if (!t) return
+    const dx = clamp(t.clientX - lastTouchX, -48, 48)
+    const dy = clamp(t.clientY - lastTouchY, -48, 48)
+    knobX.value = dx
+    knobY.value = dy
+    updateDirs(dx, dy)
+  }
+
+  const onJoyEnd = (_e: TouchEvent) => {
+    joyActive = false
+    knobX.value = 0
+    knobY.value = 0
+    releaseAllDirs()
+    setCenterBrake(true)
+  }
+
+  function refreshThrottleCenter(): void {
+    // #ifdef MP-WEIXIN || H5 || APP
+    uni.createSelectorQuery().select('.throttleRing').boundingClientRect((rect) => {
+      if (!rect) return
+      throttleCenterX = rect.left + rect.width / 2
+      throttleCenterY = rect.top + rect.height / 2
+    }).exec()
+    // #endif
+  }
+
+  function updateThrottleByTouch(touch: Touch): void {
+    if (throttleCenterX == 0 || throttleCenterY == 0) {
+      refreshThrottleCenter()
+    }
+    const dx = touch.clientX - throttleCenterX
+    const dy = touch.clientY - throttleCenterY
+    // Stable top-semicircle mapping:
+    // left = 0%, right = 100%, and keep endpoint when finger goes below semicircle.
+    let angle = Math.atan2(-dy, dx) // right:0, top:PI/2, left:PI
+    if (dy > 0) {
+      // finger below center: stick to nearest endpoint
+      angle = dx >= 0 ? 0 : Math.PI
+    } else {
+      angle = clamp(angle, 0, Math.PI)
+    }
+    throttlePercent.value = clamp((Math.PI - angle) / Math.PI, 0, 1)
+    ringKnobX.value = Math.cos(angle) * ringRadius
+    ringKnobY.value = -Math.sin(angle) * ringRadius
+
+    const maxSpeed = Math.max(0, Math.floor(config.value.maxSpeed))
+    currentSpeed.value = Math.floor(maxSpeed * throttlePercent.value)
+    setCenterBrake(false)
+    sendThrottleNow()
+  }
+
+  function buildThrottleCommand(): string {
+    const h = config.value.throttleFrameHeader ?? ''
+    const t = config.value.throttleFrameTail ?? ''
+    return `${h}${currentSpeed.value}${t}`
+  }
+
+  const onThrottleStart = (e: TouchEvent) => {
+    const t = e.touches[0]
+    if (!t) return
+    updateThrottleByTouch(t)
+  }
+
+  const onThrottleMove = (e: TouchEvent) => {
+    const t = e.touches[0]
+    if (!t) return
+    updateThrottleByTouch(t)
+  }
+
+  const onThrottleEnd = (_e: TouchEvent) => {
+    throttlePercent.value = 0
+    currentSpeed.value = 0
+    ringKnobX.value = -ringRadius
+    ringKnobY.value = 0
+    lastThrottleCmd = ''
+    sendThrottleNow()
+    setCenterBrake(activeDirs.size == 0)
+  }
+
+  const goSettings = () => {
+    uni.navigateTo({ url: '/pages/bt/settings' })
+  }
+  const goDevices = () => {
+    uni.navigateTo({ url: '/pages/bt/devices' })
+  }
+
+  onShow(() => {
+    // return from settings: reload
+    config.value = loadControlConfig() as ControlConfig
+  })
+
+  onReady(() => {
+    refreshThrottleCenter()
+    ringKnobX.value = -ringRadius
+    ringKnobY.value = 0
+    setCenterBrake(true)
+    onStateChange((evt) => {
+      if (evt.state === 'connected') stateText.value = '已连接'
+      else if (evt.state === 'connecting') stateText.value = '连接中...'
+      else if (evt.state === 'disconnected') stateText.value = '未连接'
+      else stateText.value = `错误：${evt.message ?? ''}`
+    })
+  })
+</script>
+
+<style>
+  .page{flex:1;background-color:#070b16;padding:12px;gap:10px;}
+  .topbar{padding:8px 10px;display:flex;flex-direction:row;justify-content:space-between;align-items:center;background-color:rgba(255,255,255,0.03);border-bottom-width:1px;border-bottom-style:solid;border-bottom-color:rgba(255,255,255,0.05);border-radius:10px;}
+  .left{display:flex;flex-direction:column;}
+  .app{color:#e9f0ff;font-size:14px;font-weight:700;}
+  .right{display:flex;flex-direction:row;gap:8px;align-items:center;}
+  /* #ifdef MP-WEIXIN */
+  .right{margin-right:160px;}
+  /* #endif */
+  .stateTag{color:#9fb2ff;font-size:11px;padding:2px 6px;border-radius:8px;background-color:rgba(80,120,255,0.16);}
+  .controlRow{flex:1;display:flex;flex-direction:row;gap:8px;align-items:stretch;}
+.panel{padding:10px;border-radius:12px;}
+.dirPanel{flex:1.05;}
+.throttlePanel{flex:1.05;}
+.logPanel{
+  width:116px;
+  padding:8px;
+  border-radius:10px;
+  background-color:rgba(255,255,255,0.05);
+  border-width:1px;
+  border-style:solid;
+  border-color:rgba(255,255,255,0.08);
+}
+.logTitle{color:rgba(233,240,255,0.85);font-size:11px;margin-bottom:6px;}
+.logLine{color:rgba(233,240,255,0.7);font-size:10px;line-height:14px;}
+.panelTitle{color:#e9f0ff;font-size:14px;font-weight:700;margin-bottom:8px;}
+.panelHint{color:rgba(233,240,255,0.62);font-size:11px;margin-top:8px;}
+
+  .joystick{height:220px;position:relative;justify-content:center;align-items:center;border-radius:18px;background-color:rgba(255,255,255,0.04);border-width:1px;border-style:solid;border-color:rgba(255,255,255,0.08);}
+  .joyBase{width:180px;height:180px;border-radius:90px;background-color:rgba(45,120,255,0.08);border-width:2px;border-style:solid;border-color:rgba(45,120,255,0.22);}
+  .joyKnob{position:absolute;width:86px;height:86px;border-radius:43px;background-color:rgba(45,247,161,0.18);border-width:2px;border-style:solid;border-color:rgba(45,247,161,0.55);}
+  .throttleRow{display:flex;flex-direction:row;gap:10px;align-items:center;justify-content:center;height:220px;}
+  .throttleRing{
+    width:210px;
+    height:130px;
+    justify-content:center;
+    align-items:center;
+    position:relative;
+    overflow:hidden;
+  }
+  .ringTrack{
+    width:170px;
+    height:170px;
+    border-radius:85px;
+    border-width:8px;
+    border-style:solid;
+    border-color:rgba(45,247,161,0.25);
+    position:absolute;
+    left:20px;
+    top:24px;
+  }
+  .semiMask{
+    position:absolute;
+    left:0;
+    right:0;
+    bottom:0;
+    height:54px;
+    background-color:rgba(7,11,22,0.96);
+  }
+  .ringCenter{position:absolute;justify-content:center;align-items:center;}
+  .throttleTitle{color:#9fffd5;font-size:13px;}
+  .throttleValue{color:#e9f0ff;font-size:26px;font-weight:800;}
+  .throttleSpeed{color:rgba(233,240,255,0.7);font-size:12px;}
+  .ringKnob{
+    position:absolute;
+    width:28px;
+    height:28px;
+    border-radius:14px;
+    background-color:#2df7a1;
+    border-width:2px;
+    border-style:solid;
+    border-color:#cffff0;
+  }
+  .panel{
+    border-width:1px;
+    border-style:solid;
+    border-color:rgba(255,255,255,0.08);
+    background-color:rgba(255,255,255,0.05);
+    box-shadow:0 6px 20px rgba(0,0,0,0.22);
+  }
+</style>
+

@@ -1,0 +1,88 @@
+export type ControlConfig = {
+  frameHeader: string
+  frameTail: string
+  forwardPress: string
+  forwardRelease: string
+  backPress: string
+  backRelease: string
+  leftPress: string
+  leftRelease: string
+  rightPress: string
+  rightRelease: string
+  throttlePress: string
+  throttleRelease: string
+  throttleFrameHeader: string
+  throttleFrameTail: string
+  maxSpeed: number
+  brakePress: string
+  brakeRelease: string
+}
+
+const STORAGE_KEY = 'BT_CONTROL_CONFIG_V1'
+
+export function defaultControlConfig(): ControlConfig {
+  return {
+    frameHeader: '',
+    frameTail: '',
+    forwardPress: 'F',
+    forwardRelease: 'S',
+    backPress: 'B',
+    backRelease: 'S',
+    leftPress: 'L',
+    leftRelease: 'S',
+    rightPress: 'R',
+    rightRelease: 'S',
+    throttlePress: 'T',
+    throttleRelease: 'S',
+    throttleFrameHeader: '<',
+    throttleFrameTail: '>',
+    maxSpeed: 255,
+    brakePress: 'S',
+    brakeRelease: 'S',
+  } as ControlConfig
+}
+
+export function loadControlConfig(): ControlConfig {
+  const raw = uni.getStorageSync(STORAGE_KEY)
+  if (raw == null) return defaultControlConfig()
+  try {
+    if (typeof raw === 'string' && raw.trim().length == 0) {
+      uni.removeStorageSync(STORAGE_KEY)
+      return defaultControlConfig()
+    }
+    const obj = (typeof raw === 'string') ? JSON.parse(raw) : raw
+    if (obj == null || typeof obj !== 'object') {
+      uni.removeStorageSync(STORAGE_KEY)
+      return defaultControlConfig()
+    }
+    const d = defaultControlConfig()
+    const maxSpeedNum = Number(obj.maxSpeed ?? d.maxSpeed)
+    return {
+      frameHeader: obj.frameHeader ?? d.frameHeader,
+      frameTail: obj.frameTail ?? d.frameTail,
+      forwardPress: obj.forwardPress ?? d.forwardPress,
+      forwardRelease: obj.forwardRelease ?? d.forwardRelease,
+      backPress: obj.backPress ?? d.backPress,
+      backRelease: obj.backRelease ?? d.backRelease,
+      leftPress: obj.leftPress ?? d.leftPress,
+      leftRelease: obj.leftRelease ?? d.leftRelease,
+      rightPress: obj.rightPress ?? d.rightPress,
+      rightRelease: obj.rightRelease ?? d.rightRelease,
+      throttlePress: obj.throttlePress ?? d.throttlePress,
+      throttleRelease: obj.throttleRelease ?? d.throttleRelease,
+      throttleFrameHeader: obj.throttleFrameHeader ?? d.throttleFrameHeader,
+      throttleFrameTail: obj.throttleFrameTail ?? d.throttleFrameTail,
+      maxSpeed: (isNaN(maxSpeedNum) || !isFinite(maxSpeedNum) || maxSpeedNum < 0) ? d.maxSpeed : Math.floor(maxSpeedNum),
+      brakePress: obj.brakePress ?? d.brakePress,
+      brakeRelease: obj.brakeRelease ?? d.brakeRelease,
+    } as ControlConfig
+  } catch (e: any) {
+    uni.removeStorageSync(STORAGE_KEY)
+    return defaultControlConfig()
+  }
+}
+
+export function saveControlConfig(cfg: ControlConfig): void {
+  uni.setStorageSync(STORAGE_KEY, JSON.stringify(cfg))
+}
+

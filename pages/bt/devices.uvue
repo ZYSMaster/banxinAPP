@@ -1,0 +1,234 @@
+<template>
+  <view class="page">
+    <view class="header">
+      <text class="title">蓝牙设备</text>
+      <text class="status">{{ stateText }}</text>
+    </view>
+
+    <view class="actions">
+      <button type="primary" size="mini" @click="refresh">刷新设备</button>
+      <button type="default" size="mini" @click="tryReconnect" :disabled="!lastAddress">连接上次</button>
+      <button type="warn" size="mini" @click="doDisconnect">断开</button>
+    </view>
+
+    <view class="tip">
+      <text>进入页面会先检查蓝牙状态。已开启时显示“已连接/已配对/周围设备”。</text>
+    </view>
+
+    <scroll-view style="flex:1" scroll-y="true">
+      <view class="list">
+        <text class="section">已连接或历史设备</text>
+        <view v-for="d in devices" :key="d.address" class="item" @click="connectTo(d.address)">
+          <view class="row">
+            <text class="name">{{ d.name ?? '未命名设备' }}</text>
+            <text class="addr">{{ d.address }}</text>
+          </view>
+          <view class="row2">
+            <text class="tag" v-if="d.address === lastAddress">上次连接</text>
+          </view>
+        </view>
+        <view v-if="devices.length === 0" class="empty">
+          <text>暂无历史设备</text>
+        </view>
+
+        <text class="section">周围蓝牙设备</text>
+        <view v-for="d in nearbyDevices" :key="`near-${d.address}`" class="item" @click="connectTo(d.address)">
+          <view class="row">
+            <text class="name">{{ d.name ?? '未命名设备' }}</text>
+            <text class="addr">{{ d.address }}</text>
+          </view>
+        </view>
+        <view v-if="nearbyDevices.length === 0" class="empty">
+          <text>暂无周围设备（可先手动打开蓝牙）</text>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<script setup lang="uts">
+  import { listBondedDevices, connect, disconnect, onStateChange } from '@/uni_modules/bt-spp/utssdk/index.uts'
+  import { loadLastDeviceAddress, saveLastDeviceAddress } from '@/common/btDeviceStore.uts'
+
+  type Device = {
+    name: string | null
+    address: string
+  }
+
+  const devices = ref([] as Device[])
+  const nearbyDevices = ref([] as Device[])
+  const stateText = ref('未连接')
+  const lastAddress = ref(loadLastDeviceAddress())
+  const mpInited = ref(false)
+
+  function ensurePermissions(): void {
+    // #ifdef APP-ANDROID
+    const activity = UTSAndroid.getUniActivity()!
+    const perms = [
+      "android.permission.BLUETOOTH_CONNECT",
+      "android.permission.BLUETOOTH_SCAN",
+      "android.permission.ACCESS_FINE_LOCATION",
+    ]
+    const granted = UTSAndroid.checkSystemPermissionGranted(activity, perms)
+    if (!granted) {
+      UTSAndroid.requestSystemPermission(activity, perms, (_ok: boolean, _p: string[]) => {}, (_ok: boolean, _p: string[]) => {})
+    }
+    // #endif
+  }
+
+  function pushNearby(name: string | null, address: string): void {
+    if (!address) return
+    const list = nearbyDevices.value.slice(0)
+    const idx = list.findIndex((it) => it.address == address)
+    const item = { name, address } as Device
+    if (idx >= 0) list[idx] = item
+    else list.push(item)
+    nearbyDevices.value = list
+  }
+
+  function mapMpDevice(d: any): Device {
+    return {
+      name: d?.name ?? d?.localName ?? null,
+      address: d?.deviceId ?? ''
+    } as Device
+  }
+
+  function ensureBluetoothEnabledThenScan(): void {
+    // #ifdef MP-WEIXIN
+    if (!mpInited.value) {
+      mpInited.value = true
+      uni.onBluetoothDeviceFound((res: any) => {
+        ;(res.devices ?? []).forEach((d: any) => {
+          const item = mapMpDevice(d)
+          pushNearby(item.name, item.address)
+        })
+      })
+      uni.onBluetoothAdapterStateChange((res: any) => {
+        if (res?.available) stateText.value = '蓝牙已开启'
+        else stateText.value = '蓝牙未开启'
+      })
+    }
+
+    uni.openBluetoothAdapter({
+      success: () => {
+        uni.getBluetoothAdapterState({
+          success: (s: any) => {
+            if (!s.available) {
+              stateText.value = '蓝牙未开启'
+              return
+            }
+            stateText.value = '蓝牙已开启'
+          }
+        })
+
+        uni.getConnectedBluetoothDevices({
+          services: [],
+          success: (res: any) => {
+            devices.value = (res.devices ?? []).map((d: any) => mapMpDevice(d)).filter((d: Device) => d.address.length > 0)
+          }
+        })
+        uni.getBluetoothDevices({
+          success: (res: any) => {
+            nearbyDevices.value = []
+            ;(res.devices ?? []).forEach((d: any) => {
+              const item = mapMpDevice(d)
+              pushNearby(item.name, item.address)
+            })
+          }
+        })
+        nearbyDevices.value = []
+        uni.startBluetoothDevicesDiscovery({
+          allowDuplicatesKey: false,
+          interval: 1000,
+          success: () => {
+            stateText.value = '扫描中...'
+          },
+          fail: () => {
+            stateText.value = '扫描失败'
+          }
+        })
+      },
+      fail: (err: any) => {
+        stateText.value = '蓝牙未开启'
+        uni.showModal({
+          title: '请开启蓝牙',
+          content: `检测蓝牙失败(${err?.errCode ?? ''})，请确认系统蓝牙已开启后重试。`,
+          success: (r: any) => {
+            if (r.confirm) {
+              try { (uni as any).openSystemBluetoothSetting?.({}) } catch (e: any) {}
+            }
+          }
+        })
+      }
+    })
+
+    // #endif
+  }
+
+  const refresh = () => {
+    ensurePermissions()
+    devices.value = listBondedDevices()
+    nearbyDevices.value = []
+    ensureBluetoothEnabledThenScan()
+  }
+
+  const connectTo = async (address: string) => {
+    ensurePermissions()
+    try {
+      await connect({ address })
+      saveLastDeviceAddress(address)
+      lastAddress.value = address
+      uni.showToast({ title: '已连接', position: 'bottom' })
+    } catch (e: any) {
+      uni.showToast({ title: '连接失败', position: 'bottom' })
+    }
+  }
+
+  const tryReconnect = () => {
+    if (!lastAddress.value) return
+    connectTo(lastAddress.value!)
+  }
+
+  const doDisconnect = () => {
+    disconnect()
+    uni.showToast({ title: '已断开', position: 'bottom' })
+  }
+
+  onReady(() => {
+    onStateChange((evt) => {
+      if (evt.state === 'connected') stateText.value = '已连接'
+      else if (evt.state === 'connecting') stateText.value = '连接中...'
+      else if (evt.state === 'disconnected') stateText.value = '未连接'
+      else stateText.value = `错误：${evt.message ?? ''}`
+    })
+    refresh()
+  })
+
+  onUnload(() => {
+    // #ifdef MP-WEIXIN
+    try { uni.stopBluetoothDevicesDiscovery({}) } catch (e: any) {}
+    try { uni.closeBluetoothAdapter({}) } catch (e: any) {}
+    // #endif
+  })
+</script>
+
+<style>
+  .page{flex:1;background-color:#0b1020;padding:16px;}
+  .header{display:flex;flex-direction:row;justify-content:space-between;align-items:flex-end;margin-bottom:12px;}
+  .title{color:#e9f0ff;font-size:20px;font-weight:700;}
+  .status{color:#9fb2ff;font-size:12px;}
+  .actions{display:flex;flex-direction:row;gap:10px;margin-bottom:12px;flex-wrap:wrap;}
+  .tip{padding:10px;border-radius:10px;background-color:rgba(255,255,255,0.06);margin-bottom:12px;}
+  .tip text{color:rgba(233,240,255,0.8);font-size:12px;}
+  .list{display:flex;flex-direction:column;gap:10px;}
+  .section{color:rgba(233,240,255,0.82);font-size:12px;font-weight:700;margin-top:2px;}
+  .item{padding:12px;border-radius:12px;background-color:rgba(255,255,255,0.08);}
+  .row{display:flex;flex-direction:row;justify-content:space-between;align-items:center;}
+  .name{color:#e9f0ff;font-size:14px;font-weight:600;max-width:65%;}
+  .addr{color:rgba(233,240,255,0.7);font-size:12px;}
+  .row2{margin-top:6px;}
+  .tag{color:#2df7a1;font-size:12px;}
+  .empty{padding:24px;align-items:center;justify-content:center;}
+  .empty text{color:rgba(233,240,255,0.6);}
+</style>
+
